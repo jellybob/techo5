@@ -15,6 +15,12 @@ func TestNewer(t *testing.T) {
 		{"v1.0.0-rc.1", "v0.9.10", true},
 		{"v0.9.10", "v1.0.0-rc.1", false},
 		{"v0.9.9", "family-test", true},
+		// A fork's revision of an upstream release: past it, short of the next.
+		{"v1.6.56.1", "v1.6.56", true},
+		{"v1.6.56.2", "v1.6.56.1", true},
+		{"v1.6.56", "v1.6.56.1", false},
+		{"v1.6.57", "v1.6.56.1", true},
+		{"v1.6.56.1", "v1.6.57", false},
 	} {
 		if got := Newer(c.offered, c.running); got != c.want {
 			t.Errorf("Newer(%s, %s) = %v", c.offered, c.running, got)

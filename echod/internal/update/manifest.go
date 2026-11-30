@@ -158,7 +158,11 @@ func (m Manifest) flat() Binary {
 // compares. The leading v is optional because the releases predating the tags carry none and
 // AwesomeVersion ranks either — what it cannot rank is a name with anything else in front of the
 // numbers, and a tag name (dot-v0.5.10) is exactly that.
-var versionPattern = regexp.MustCompile(`^v?\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?(_[0-9A-Za-z.-]+)?$`)
+//
+// A fourth numeral is this fork's own revision of an upstream release (v1.6.56.1, v1.6.56.2): it ranks
+// above v1.6.56 and below v1.6.57, for this updater and for AwesomeVersion alike, so devices take it
+// as a release. A prerelease (-rev.1) would rank below v1.6.56, and build detail (_1) the same as it.
+var versionPattern = regexp.MustCompile(`^v?\d+\.\d+\.\d+(\.\d+)?(-[0-9A-Za-z.]+)?(_[0-9A-Za-z.-]+)?$`)
 
 // ValidVersion reports whether a version is one Home Assistant can rank against what a device is
 // running. It is exported so the release tooling can refuse a bad version before it measures or writes
@@ -172,7 +176,7 @@ func ValidVersion(version string) error {
 	case version == "":
 		return errors.New("update: the manifest names no version")
 	case !versionPattern.MatchString(version):
-		return fmt.Errorf("update: %q is not a version Home Assistant can rank; it has to be vX.Y.Z, optionally -prerelease and _build detail", version)
+		return fmt.Errorf("update: %q is not a version Home Assistant can rank; it has to be vX.Y.Z or vX.Y.Z.N, optionally -prerelease and _build detail", version)
 	}
 	return nil
 }

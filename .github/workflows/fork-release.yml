@@ -1,0 +1,135 @@
+name: Fork release
+
+# Builds and publishes an Echo Show 5 release of this fork (tools/fork-release.sh): the daemon and the
+# rootfs, a manifest signed with TECHO5_SIGN_KEY, all as one GitHub release. Devices built from this
+# tree check https://github.com/<this repo>/releases/latest/download/manifest.json (stable) and
+# .../download/dev/manifest.json (dev); see echod/internal/update/releases_cronos.go and trust.go.
+#
+#   Stable: git tag v1.6.57 && git push origin v1.6.57
+#   Dev:    Actions > Fork release > Run workflow, with a version such as v1.6.57-dev.1
+#
+# A version has to rank at or above what a device runs, or it is refused: v1.6.56-x ranks below v1.6.56.
+# For this fork's own revision of an upstream release, add a fourth number: v1.6.56.1, v1.6.56.2, ...
+# These are full releases (marked latest), above v1.6.56 and below v1.6.57.
+#
+# A stable release also carries the TECHO5 Panel's APK and version.json (job panel): the panel app
+# built from jellybob/techo5-panel's main with this release's echod, updating from this repository's
+# latest release. A tablet then updates with every stable Show release.
+#
+# Needs the repository secrets PANEL_KEYSTORE_B64 and PANEL_KEYSTORE_PASS (the panel's APK signing
+# keystore, base64, and its password) and TECHO5_SIGN_KEY (base64 ed25519 seed) whose public half is releaseKey in
+# echod/internal/update/trust.go; the script refuses to publish otherwise. Actions are pinned to full
+# SHAs, as in build.yml.
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version for the dev channel, e.g. v1.6.57-dev.1'
+        required: true
+      upstream_tag:
+        description: 'Upstream release to take the third-party programs from (default: its latest)'
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.27'
+          cache-dependency-path: echod/go.sum
+
+      # The rootfs is built from Alpine's armv7 packages under QEMU, in a user namespace with a range of
+      # ids (tools/linux/wsl-build.sh). Ubuntu 24.04 stops unprivileged user namespaces through AppArmor
+      # unless told otherwise.
+      - name: Host packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user-static binfmt-support uidmap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          grep -q "^$USER:" /etc/subuid || echo "$USER:100000:65536" | sudo tee -a /etc/subuid
+          grep -q "^$USER:" /etc/subgid || echo "$USER:100000:65536" | sudo tee -a /etc/subgid
+          test -e /proc/sys/fs/binfmt_misc/qemu-arm
+
+      - name: Test
+        working-directory: echod
+        run: go test ./...
+
+      - name: Build and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TECHO5_SIGN_KEY: ${{ secrets.TECHO5_SIGN_KEY }}
+          CHANNEL: ${{ github.event_name == 'workflow_dispatch' && 'dev' || 'stable' }}
+          VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+        run: |
+          [ -n "$TECHO5_SIGN_KEY" ] || { echo "the TECHO5_SIGN_KEY secret is not set" >&2; exit 1; }
+          umask 077
+          key=$RUNNER_TEMP/techo5-sign.key
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$TECHO5_SIGN_KEY" > "$key"
+          SIGN_KEY_FILE=$key bash tools/fork-release.sh
+
+  # The panel app, built with this release's echod and attached to the same release. Stable only: the
+  # tablets read releases/latest/download/version.json, which a dev prerelease never is.
+  panel:
+    needs: release
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # The NDK and Go of build.yml's panel job.
+      NDK_VERSION: 28.2.13676358
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: jellybob/techo5-panel
+          ref: main
+          path: techo5-panel
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: echod/go.sum
+
+      - name: Android NDK
+        run: |
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;${NDK_VERSION}" >/dev/null
+          echo "NDK=$ANDROID_SDK_ROOT/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Build the panel and attach it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PANEL_KEYSTORE_B64: ${{ secrets.PANEL_KEYSTORE_B64 }}
+          PANEL_KEYSTORE_PASS: ${{ secrets.PANEL_KEYSTORE_PASS }}
+        run: |
+          [ -n "$PANEL_KEYSTORE_B64" ] && [ -n "$PANEL_KEYSTORE_PASS" ] ||
+            { echo "the PANEL_KEYSTORE_B64 and PANEL_KEYSTORE_PASS secrets are not both set" >&2; exit 1; }
+          umask 077
+          ks=$RUNNER_TEMP/panel.keystore pass=$RUNNER_TEMP/panel.pass
+          trap 'rm -f "$ks" "$pass"' EXIT
+          printf '%s' "$PANEL_KEYSTORE_B64" | base64 -d > "$ks"
+          printf '%s' "$PANEL_KEYSTORE_PASS" > "$pass"
+          # Each checkout on its own, so build-apk.sh's "inside the repository" checks see the right tree.
+          mv techo5-panel "$RUNNER_TEMP/techo5-panel"
+          PANEL=$RUNNER_TEMP/techo5-panel \
+            PANEL_UPDATE_URL=https://github.com/$GITHUB_REPOSITORY/releases/latest/download \
+            KEYSTORE=$ks KEYSTORE_PASS_FILE=$pass sh tools/fork-panel.sh
+          r=$RUNNER_TEMP/techo5-panel/build/release
+          gh release upload "$GITHUB_REF_NAME" "$r"/techo5-panel-*.apk "$r/version.json" --repo "$GITHUB_REPOSITORY" --clobber

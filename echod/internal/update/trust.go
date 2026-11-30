@@ -16,7 +16,15 @@ import (
 // manifest.json into manifest.json.sig). An update installs as root, so a manifest is believed only
 // when this key signed it: HTTPS alone would let anything that can present a certificate the device
 // accepts, or a device told to skip certificate checks, hand it a root filesystem.
-var releaseKey = "KVUuQUbhyKwPBbIneqFEvXYSI+3Hkfu/heCTy5YNVMk="
+//
+// This fork's own key: .github/workflows/fork-release.yml signs with its seed (the TECHO5_SIGN_KEY
+// secret) and refuses to publish when the seed's public half is not this value.
+var releaseKey = "9XiZ/aHJdKUFgAMfXO73p3CMui5pmV6523RFxOp94L8="
+
+// catalogKey is the key the add-on catalog is signed with. The catalog is upstream's
+// (HuskerMinion/techo5, feature/addons/catalogstore.go), signed with upstream's release key, so it is
+// checked against that key rather than this fork's.
+var catalogKey = "KVUuQUbhyKwPBbIneqFEvXYSI+3Hkfu/heCTy5YNVMk="
 
 // client is the updater's own HTTP client. The diagnostics switch that skips certificate checks
 // changes http.DefaultTransport for media and models; it never reaches here.
@@ -95,12 +103,12 @@ func SignCatalogV2(catalog []byte, seed string) (string, error) {
 // keeps the catalog it last fetched and checks it again when it reads it back, so a copy changed on the
 // device's storage is not believed either.
 func VerifyCatalog(body, sig []byte) error {
-	return verify(append([]byte(CatalogDomain), body...), sig, releaseKey)
+	return verify(append([]byte(CatalogDomain), body...), sig, catalogKey)
 }
 
 // VerifyCatalogV2 is VerifyCatalog for the format 2 catalog.
 func VerifyCatalogV2(body, sig []byte) error {
-	return verify(append([]byte(CatalogDomainV2), body...), sig, releaseKey)
+	return verify(append([]byte(CatalogDomainV2), body...), sig, catalogKey)
 }
 
 // FetchSignedCatalog is Fetch for the add-on catalog (feature/addons). The file is fetched through the
